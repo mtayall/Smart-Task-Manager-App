@@ -1,119 +1,93 @@
-
-import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
 import type { Task, ChatMessage, GroundingSource } from '../types';
 
-const API_KEY = process.env.API_KEY;
-if (!API_KEY) {
-  throw new Error("API_KEY environment variable not set");
-}
-const ai = new GoogleGenAI({ apiKey: API_KEY });
-
-// For fast, low-latency suggestions
-export const getSmartSuggestion = async (taskTitle: string): Promise<string> => {
-  if (!taskTitle.trim()) return "";
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash-lite',
-      contents: `بناءً على عنوان المهمة التالي: "${taskTitle}"، اقترح وصفاً قصيراً من جملة واحدة أو خطوتين لتنفيذها. اجعل الاقتراح عملياً وموجزاً.`,
-      config: {
-        temperature: 0.7,
-        maxOutputTokens: 100,
-      }
-    });
-    return response.text;
-  } catch (error) {
-    console.error("Error getting smart suggestion:", error);
-    return "حدث خطأ أثناء جلب الاقتراح.";
-  }
+type AiAction = 'suggestion' | 'chat' | 'analyze' | 'editImage';
+type AiResponse = {
+  text?: unknown;
+  sources?: unknown;
+  image?: unknown;
 };
 
-// For chat functionality, with optional search grounding
-export const getChatResponse = async (history: ChatMessage[], newMessage: string, useSearch: boolean): Promise<{ text: string, sources: GroundingSource[] }> => {
-  const modelName = 'gemini-2.5-flash';
-  const chat = ai.chats.create({ 
-    model: modelName, 
-    history 
+const requestAi = async (action: AiAction, payload: Record<string, unknown>): Promise<AiResponse> => {
+  const response = await fetch('/api/ai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...payload }),
   });
-  
-  try {
-    const response = await chat.sendMessage({ 
-      message: newMessage,
-      config: {
-        tools: useSearch ? [{ googleSearch: {} }] : []
-      }
-    });
-    
-    const text = response.text;
-    const sources: GroundingSource[] = response.candidates?.[0]?.groundingMetadata?.groundingChunks
-        ?.map((chunk: any) => ({
-            uri: chunk.web?.uri,
-            title: chunk.web?.title,
-        }))
-        .filter((s: any) => s.uri && s.title) || [];
 
-    return { text, sources };
-  } catch (error) {
-    console.error("Error getting chat response:", error);
-    return { text: "عفواً، حدث خطأ أثناء معالجة طلبك.", sources: [] };
+  const body: AiResponse | null = await response.json().catch(() => null);
+  if (!response.ok || !body) {
+    throw new Error('AI_REQUEST_FAILED');
   }
+
+  return body;
 };
 
-// For complex project analysis
-export const analyzeProject = async (tasks: Task[]): Promise<string> => {
-  const tasksString = tasks.map(t => `- ${t.title} (${t.completed ? 'مكتملة' : 'غير مكتملة'}): ${t.description}`).join('\n');
-  const prompt = `
-    أنت محلل مشاريع خبير. قم بتحليل قائمة المهام التالية لمشروع ما وقدم تقريراً موجزاً.
-    التقرير يجب أن يتضمن:
-    1.  ملخص لحالة المشروع ونسبة الإنجاز.
-    2.  تحديد للمخاطر المحتملة أو نقاط الضعف (مثلاً، مهام كثيرة غير مكتملة).
-    3.  اقتراحات للخطوات التالية لتحسين الإنتاجية.
+const readText = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 
-    قائمة المهام:
-    ${tasksString}
+const readSources = (value: unknown): GroundingSource[] => {
+  if (!Array.isArray(value)) return [];
 
-    قدم التقرير باللغة العربية بصيغة Markdown.
-    `;
-  
-  try {
-    const response = await ai.models.generateContent({
-        model: 'gemini-2.5-pro',
-        contents: prompt
-    });
-    return response.text;
-  } catch (error) {
-    console.error("Error analyzing project:", error);
-    return "حدث خطأ أثناء تحليل المشروع.";
-  }
-};
+  return value.flatMap((source): GroundingSource[] => {
+    if (!source || typeof source !== 'object') return [];
+    const { uri, title } = source as { uri?: unknown; title?: unknown };
+    if (typeof uri !== 'string' || typeof title !== 'string' || !title.trim()) return [];
 
-// For editing images with text prompts
-export const editImage = async (base64Image: string, mimeType: string, prompt: string): Promise<string | null> => {
-  try {
-    const response: GenerateContentResponse = await ai.models.generateContent({
-      model: 'gemini-2.5-flash-image',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              data: base64Image,
-              mimeType: mimeType,
-            },
-          },
-          {
-            text: prompt,
-          },
-        ],
-      },
-    });
-
-    for (const part of response.candidates[0].content.parts) {
-      if (part.inlineData) {
-        return part.inlineData.data;
-      }
+    try {
+      const parsed = new URL(uri);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+        ? [{ uri: parsed.toString(), title: title.trim().slice(0, 180) }]
+        : [];
+    } catch {
+      return [];
     }
-    return null;
-  } catch (error) {
-    console.error("Error editing image:", error);
+  });
+};
+
+export const getSmartSuggestion = async (taskTitle: string): Promise<string> => {
+  if (!taskTitle.trim()) return '';
+  try {
+    const result = await requestAi('suggestion', { taskTitle });
+    return readText(result.text) || 'تعذر إنشاء اقتراح صالح حالياً.';
+  } catch {
+    return 'حدث خطأ أثناء جلب الاقتراح.';
+  }
+};
+
+export const getChatResponse = async (
+  history: ChatMessage[],
+  newMessage: string,
+  useSearch: boolean,
+): Promise<{ text: string; sources: GroundingSource[] }> => {
+  try {
+    const result = await requestAi('chat', { history, message: newMessage, useSearch });
+    const text = readText(result.text);
+    return text
+      ? { text, sources: readSources(result.sources) }
+      : { text: 'عفواً، تعذر إنشاء رد صالح.', sources: [] };
+  } catch {
+    return { text: 'عفواً، حدث خطأ أثناء معالجة طلبك.', sources: [] };
+  }
+};
+
+export const analyzeProject = async (tasks: Task[]): Promise<string> => {
+  try {
+    const result = await requestAi('analyze', { tasks });
+    return readText(result.text) || 'تعذر إنشاء تحليل صالح حالياً.';
+  } catch {
+    return 'حدث خطأ أثناء تحليل المشروع.';
+  }
+};
+
+export const editImage = async (
+  base64Image: string,
+  mimeType: string,
+  prompt: string,
+): Promise<string | null> => {
+  try {
+    const result = await requestAi('editImage', { image: base64Image, mimeType, prompt });
+    return readText(result.image);
+  } catch {
     return null;
   }
 };
