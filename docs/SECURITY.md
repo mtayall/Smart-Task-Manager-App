@@ -1,31 +1,43 @@
 # Security Notes
 
-## Current security boundary
+## Implemented boundary
 
-This repository is a browser-only prototype. It does not contain a server-side API, authentication layer, authorization policy, database, or server-only secret store.
+Provider credentials are no longer injected into the Vite client build. The browser uses an internal client module to call `/api/ai`; `GEMINI_API_KEY` is read only by the server function at runtime.
 
-## Provider key exposure
+| Control | Implemented behavior | Limit |
+|---|---|---|
+| Credential isolation | The provider key is read only in `api/ai.ts` | Relies on correct server-environment configuration |
+| Request method | Only `POST` is accepted | Does not identify or authenticate callers |
+| Action allowlist | The endpoint handles only the application’s supported flows | No user-specific authorization exists |
+| Input validation | Bounded text, chat history, tasks, and image data are checked before provider use | Not content moderation |
+| Image controls | Supported image MIME types and a size limit are required | Does not scan image safety or malware |
+| Basic rate limit | Per-IP, in-memory window | Not shared across serverless instances |
+| Error handling | Provider failures are returned as controlled responses | No production alerting or telemetry is configured |
 
-The current Vite configuration maps `GEMINI_API_KEY` into code executed by the browser. Any key shipped through this mechanism must be treated as visible to visitors who can load a deployed application.
+## Generated-content rendering
 
-- Never commit a real key, token, or `.env.local` file.
-- Use a restricted local-development key only for controlled experimentation.
-- Do not deploy a long-lived provider key using the current client-side design.
+Model output and user-supplied task data must be treated as untrusted. The server boundary reduces credential exposure; it does not make generated HTML safe. Rich rendering should remain plain text by default or use a maintained renderer plus explicit HTML sanitization and an allowlist. Do not introduce `dangerouslySetInnerHTML` for model output without that additional security work.
 
-## AI-generated HTML boundary
+## Environment configuration
 
-The task-analysis flow turns a model response into HTML and renders it with `dangerouslySetInnerHTML`. The current minimal transformation is not a sanitisation layer. Model responses and user-controlled task content should not be treated as trusted HTML.
+Create `.env.local` from `.env.example` for local serverless development:
 
-Before a public deployment, replace this path with plain-text rendering or a maintained Markdown renderer plus explicit HTML sanitisation. Validate model responses before display and keep a strict allowlist of supported formatting.
+```dotenv
+GEMINI_API_KEY=replace-with-your-development-key
+```
 
-## Public deployment prerequisites
+Never commit local environment files or credentials. Do not use Vite-prefixed provider variables because `VITE_*` variables are intentionally exposed to browser code.
 
-A public deployment should introduce a server-side provider proxy, keep credentials on the server, validate request and response shapes, apply rate limits, define error-handling behaviour, and use safe rendering for generated text. These measures are recommended future work; they are not present in the current source.
+## Deployment requirements
+
+A public deployment must configure `GEMINI_API_KEY` as a server-only runtime variable and confirm that `api/ai.ts` executes server-side. Before claiming public readiness, verify platform logs, quota behavior, runtime errors, and the actual enforcement characteristics of the selected hosting platform.
+
+The endpoint’s current in-memory rate limiter is a modest abuse-control measure. For multi-instance traffic, add a shared rate-limit mechanism and caller authentication or another product-appropriate abuse-control layer.
 
 ## Reporting a security concern
 
-Do not post credentials or sensitive vulnerability details in a public issue. Use GitHub private vulnerability reporting when available; otherwise, contact the repository owner through a private channel.
+Do not put credentials or sensitive vulnerability details in a public issue. Use GitHub private vulnerability reporting when available, or contact the repository owner privately.
 
 ## Scope note
 
-This document records the verified implementation boundary. It is not a security-audit certification or a claim of compliance with a security standard.
+This document describes controls visible in the repository. It is not a penetration-test result, compliance certification, or guarantee of production security.

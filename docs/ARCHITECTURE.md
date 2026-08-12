@@ -2,45 +2,50 @@
 
 ## System boundary
 
-`Smart-Task-Manager-App` is a browser-based React application. The inspected code does not include a backend, user authentication, database, or server-side API proxy. Task data and AI interactions are initiated from the browser.
+`Smart-Task-Manager-App` is a Vite React application with browser-local task persistence and a separate serverless AI boundary. The UI never receives a Gemini credential and does not directly construct a provider client.
 
 ```mermaid
-flowchart TD
-  U[User] --> A[App.tsx]
-  A <--> L[localStorage: tasks]
-  A --> GS[geminiService.ts]
-  GS --> SG[Task suggestion]
-  GS --> PA[Project analysis]
-  GS --> CH[Chat with optional search grounding]
-  GS --> IE[Image editing]
-  SG --> A
-  PA --> A
-  CH --> A
-  IE --> A
+sequenceDiagram
+  participant User
+  participant UI as React UI
+  participant Storage as localStorage
+  participant Client as geminiService client
+  participant API as /api/ai server function
+  participant Provider as Gemini API
+
+  User->>UI: starts supported AI flow
+  UI->>Storage: reads local task data if needed
+  UI->>Client: invokes application helper
+  Client->>API: POST action and bounded payload
+  API->>API: validates request and rate limits
+  API->>Provider: authenticated provider request
+  Provider-->>API: provider response
+  API->>API: maps output to response contract
+  API-->>Client: data or controlled error
+  Client-->>UI: state update or error state
 ```
 
 ## Component responsibilities
 
 | Component / module | Verified responsibility |
 |---|---|
-| `App.tsx` | Owns the task list, selected-task state, local persistence, project-analysis display, and composition of the main experience. |
-| `components/Chatbot.tsx` | Presents the chat interface and consumes the chat service flow. |
-| `components/ImageEditor.tsx` | Supplies the task-image editing interaction. |
-| `services/geminiService.ts` | Initializes the Gemini SDK and exposes suggestion, chat/search-grounding, analysis, and image-editing functions. |
-| `types.ts` | Defines task, chat-message, and grounding-source shapes used by the application. |
+| `App.tsx` | Task state, browser persistence, screen composition, and presentation of AI-flow state |
+| `components/Chatbot.tsx` | Chat interaction and rendering of client-returned messages |
+| `components/ImageEditor.tsx` | Image-edit interaction and local image selection |
+| `services/geminiService.ts` | Browser client that calls `/api/ai`; no provider credential or SDK client |
+| `api/ai.ts` | Server-side action allowlist, input limits, provider credential, rate limit, and response mapping |
+| `types.ts` | Shared UI shapes for tasks, chat messages, and grounding metadata |
 
-## Data and rendering flows
+## Supported request classes
 
-Task data is loaded from and written to browser `localStorage`. Project analysis accepts a string assembled from local task titles, descriptions, and completion status. The returned analysis string is passed through a minimal formatting helper and rendered with `dangerouslySetInnerHTML`.
+The endpoint accepts `POST` only. It recognizes the application’s task description, task-list analysis, chat, and image-edit request shapes. Each flow validates basic type and size constraints before a provider call. Image data is required to be a supported image MIME type and is size-bounded; text and history inputs are capped to avoid unbounded requests.
 
-That output path is an important design boundary: neither the implementation nor this document should be read as establishing that arbitrary model output is safe HTML. A public-ready version should use a sanitised Markdown renderer or render the response as text.
+Provider output is treated as untrusted data. The endpoint returns stable JSON payloads to the UI; it does not establish that model text is safe to insert as arbitrary HTML. Any code path that displays rich model output must retain safe rendering or sanitization appropriate to its format.
 
-## AI provider boundary
+## Deployment contract
 
-The provider integration runs in the browser. The Vite configuration maps `GEMINI_API_KEY` onto `process.env.API_KEY` during the build. This design makes the application easy to run locally, but it does not protect a long-lived provider key from a user who can load the deployed site.
+`dist/` is the Vite client output. `api/ai.ts` is intended for a Vercel-style server function. The deployment environment must provide `GEMINI_API_KEY` server-side only. The existing implementation does not provide authentication, remote persistence, user accounts, or verified production telemetry.
 
-A future production architecture should separate browser UI from a server-side application API. That API should hold provider credentials, restrict accepted inputs, validate structured outputs, limit abusive traffic, and record operational events consistent with the deployment’s privacy requirements.
+## Known limits
 
-## Explicitly absent capabilities
-
-The inspected source does not provide user accounts, remote synchronization, database storage, role-based access, rate limiting, server-side authorization, automated tests, or verified deployment configuration.
+The in-memory rate limiter is per function instance and is not a distributed control. Search-grounding metadata and generated content remain provider output; they are not a guarantee of accuracy. The project has no verified live deployment, so latency, function behavior, and platform configuration are not claimed as production-proven.
